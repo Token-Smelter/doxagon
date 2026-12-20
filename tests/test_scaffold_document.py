@@ -10,9 +10,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(vault: Path, *arguments: str) -> subprocess.CompletedProcess:
+def run(vault: Path, *arguments: str, command='scaffold') -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, "-m", "scripts.dox", "scaffold", *arguments],
+        [sys.executable, "-m", "scripts.dox", command, *arguments],
         cwd=ROOT, capture_output=True, text=True,
         env={"DOXAGON_ROOT": str(vault), "PYTHONPATH": f"{ROOT}:{ROOT / 'src'}", "PATH": "/usr/bin:/bin"},
     )
@@ -65,6 +65,34 @@ def test_scaffold_emits_a_selectable_document(vault: Path) -> None:
     assert notes["edition"] in html and notes["documentId"] in html
     assert html.count('data-cue="') == 3
     assert not (vault / "projects" / "example" / "outputs" / "presentation").exists()
+
+
+def test_register_without_regenerating(vault):
+    assert run(vault, 'example').returncode == 0
+    project = vault / 'projects/example'
+    config = project / 'config.yaml'
+    assert 'name: example' in config.read_text()
+    config.unlink()
+    document = project / 'outputs/document'
+    before = {p: p.read_bytes() for p in document.iterdir()}
+    assert run(vault, 'example', '--register-only', '--dry-run').returncode == 0
+    assert not config.exists()
+    assert run(vault, 'example', '--register-only').returncode == 0
+    result = run(vault, 'example', command='context')
+    assert result.returncode == 0, result.stderr
+    assert all(p.read_bytes() == content for p, content in before.items())
+    config.write_text('name: example\ntitle: Custom\n')
+    assert run(vault, 'example', '--register-only').returncode == 0
+    assert 'Custom' in config.read_text()
+
+
+def test_named_walk(vault):
+    path = vault / 'knowledge/diegeses/n-example.md'
+    path.write_text(path.read_text().replace('sections:', 'walks: {short: [closing]}\nsections:'))
+    for action in ('show', 'walk'):
+        result = run(vault, action, 'example', '--walk', 'short', command='diegesis')
+        assert result.returncode == 0, result.stderr
+        assert 'd-third' in result.stdout and 'd-first' not in result.stdout
 
 
 def test_cue_order_follows_the_diegesis_not_the_alphabet(vault: Path) -> None:

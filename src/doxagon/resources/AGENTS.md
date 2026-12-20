@@ -82,8 +82,14 @@ Rules the platform enforces, so work with them rather than against them:
   a new type invented on the spot.
 - Both endpoints of an edge must be existing `d-*` beliefs. Placeholders and
   evidence ids are rejected.
-- Write edges with `dox link` and remove them with `dox unlink`; both validate
+- Write single edges with `dox link` and remove them with `dox unlink`.
+  For an approved batch, use `dox integrate --response edges.txt --dry-run`,
+  review the count and triples, then repeat without `--dry-run`. Wrap each YAML
+  mapping (`source`, `target`, `type`, `rationale`) between `===EDGE===` and
+  `===END_EDGE===` lines. Existing triples are skipped. These commands validate
   the whole candidate edge set before replacing `knowledge/logos.yaml` atomically.
+  Serialize writes. If `dox integrate --help` lacks `--response`, use `dox link`;
+  older integration commands can send vault contents to a model.
 
 Commands you will use:
 
