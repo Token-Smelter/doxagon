@@ -95,6 +95,40 @@ def test_named_walk(vault):
         assert 'd-third' in result.stdout and 'd-first' not in result.stdout
 
 
+def test_scoped_walk_reports_sources_and_refuses_unscoped_prose(vault):
+    path = vault / 'knowledge/diegeses/n-example.md'
+    path.write_text(path.read_text().replace('sections:', 'walks: {short: [closing]}\nsections:'))
+    belief = vault / 'knowledge/doxai/d-third.md'
+    belief.write_text(belief.read_text().replace('belief:', 'evidence: [e-one, {source: e-two}]\nbelief:'))
+    for action in ('walk', 'evidence'):
+        result = run(vault, action, 'example', '--walk', 'short', command='diegesis')
+        assert result.returncode == 0 and 'e-one' in result.stdout and 'e-two' in result.stdout
+        assert 'd-first' not in result.stdout
+    out = vault / 'result.md'
+    result = run(vault, 'walk', 'example', '--walk', 'short', '--format', 'narrative',
+                 '-o', str(out), command='diegesis')
+    assert result.returncode == 2 and not out.exists()
+
+
+def test_list_handles_empty_and_invalid_walks(vault):
+    folder = vault / 'knowledge/diegeses'
+    (folder / 'n-bad.md').write_text('---\nwalks: invalid\n---\n')
+    (folder / 'n-empty.md').write_text('---\nwalks:\n---\n')
+    result = run(vault, 'list', '-v', command='diegesis')
+    assert result.returncode == 0 and 'n-bad' in result.stderr
+    assert 'n-empty' in result.stdout and 'd-third' in result.stdout
+
+
+def test_register_refuses_redirected_config(vault):
+    assert run(vault, 'example').returncode == 0
+    config = vault / 'projects/example/config.yaml'
+    config.unlink()
+    target = vault / 'other.yaml'
+    config.symlink_to(target)
+    assert run(vault, 'example', '--register-only').returncode == 1
+    assert not target.exists()
+
+
 def test_cue_order_follows_the_diegesis_not_the_alphabet(vault: Path) -> None:
     """Narrative order is the diegesis's contribution; sorting would destroy it.
 

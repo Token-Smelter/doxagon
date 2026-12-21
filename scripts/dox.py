@@ -1410,8 +1410,11 @@ def scaffold(thesis: str, output: str, dry_run: bool, force: bool, register_only
 
     def register_project():
         if not output and not config.exists():
-            with config.open('x', encoding='utf-8') as stream:
-                yaml.safe_dump({'name': thesis, 'title': title}, stream, allow_unicode=True)
+            try:
+                with config.open('x', encoding='utf-8') as stream:
+                    yaml.safe_dump({'name': thesis, 'title': title}, stream, allow_unicode=True)
+            except FileExistsError:
+                raise click.ClickException('Project config changed during registration; inspect it before retrying.') from None
 
     if register_only:
         if not dry_run:
@@ -1557,9 +1560,13 @@ def diegesis():
 
 
 def _walk_ids(d, walk=None):
-    walks = d.get('walks', {})
-    if isinstance(walks, list) and walk is None:
-        return walks  # Legacy flat sequence of doxa IDs.
+    walks = d.get('walks')
+    if walks is None:
+        walks = {}
+    if isinstance(walks, list):
+        if walk is not None:
+            raise click.ClickException('This diegesis has a flat list and no named walks')
+        return walks
     sections = d.get('sections', {})
     if not isinstance(walks, dict) or not isinstance(sections, dict):
         raise click.ClickException('Expected named walks and sections')
@@ -1604,7 +1611,11 @@ def diegesis_list(verbose: bool):
         d = frontmatter.load(f)
         name = f.stem  # n-observatory
         title = d.get('title', name)
-        walks = _walk_ids(d)
+        try:
+            walks = _walk_ids(d)
+        except click.ClickException as error:
+            click.echo(f'{name}: {error.format_message()}', err=True)
+            continue
 
         click.echo(f"  {i}. {name}")
         click.echo(f"     Title: {title}")
@@ -1677,6 +1688,13 @@ def diegesis_show(name: str, walk: str | None):
             click.echo(f"  {i:2}. {w} [MISSING]")
 
 
+def _evidence_sources(entries):
+    for entry in entries or []:
+        source = entry.get('source') if isinstance(entry, dict) else entry
+        if isinstance(source, str) and source:
+            yield source
+
+
 @diegesis.command('walk')
 @click.argument('name')
 @click.option('--format', 'fmt', type=click.Choice(['full', 'beliefs', 'narrative']),
@@ -1708,6 +1726,8 @@ def diegesis_walk(name: str, fmt: str, output: str, walk: str | None):
     d = frontmatter.load(diegesis_file)
     title = d.get('title', name)
     walks = _walk_ids(d, walk)
+    if walk is not None and fmt == 'narrative':
+        raise click.UsageError('Narrative prose belongs to the entire diegesis. Use --format full or beliefs with --walk.')
     narrative_content = d.content
 
     G = load_graph()
@@ -1775,13 +1795,11 @@ def diegesis_walk(name: str, fmt: str, output: str, walk: str | None):
                         lines.append(f"\n{body}\n")
 
                 # Show evidence summary
-                evidence = G.nodes[doxa_id].get('evidence', [])
+                evidence = list(_evidence_sources(G.nodes[doxa_id].get('evidence')))
                 if evidence:
                     lines.append(f"\n**Evidence ({len(evidence)}):**")
-                    for ev in evidence:
-                        if isinstance(ev, dict):
-                            source = ev.get('source', '')
-                            lines.append(f"  - {source}")
+                    for source in evidence:
+                        lines.append(f"  - {source}")
                 else:
                     lines.append("\n**Evidence:** None")
             else:
@@ -1838,13 +1856,9 @@ def diegesis_evidence(name: str, missing_only: bool, walk: str | None):
             missing_doxai.append(doxa_id)
             continue
 
-        evidence = G.nodes[doxa_id].get('evidence', [])
-        ev_count = len(evidence) if evidence else 0
-
-        # Track sources
-        for ev in (evidence or []):
-            if isinstance(ev, dict):
-                evidence_sources.add(ev.get('source', ''))
+        evidence = list(dict.fromkeys(_evidence_sources(G.nodes[doxa_id].get('evidence'))))
+        ev_count = len(evidence)
+        evidence_sources.update(evidence)
 
         entry = {
             'id': doxa_id,
@@ -1881,9 +1895,8 @@ def diegesis_evidence(name: str, missing_only: bool, walk: str | None):
                 click.echo(f"\n  {entry['id']} ({entry['evidence_count']} sources)")
                 belief_preview = entry['belief'][:50] + '...' if len(entry['belief']) > 50 else entry['belief']
                 click.echo(f"    \"{belief_preview}\"")
-                for ev in entry['evidence'][:3]:
-                    if isinstance(ev, dict):
-                        click.echo(f"    • {ev.get('source', 'unknown')}")
+                for source in entry['evidence'][:3]:
+                    click.echo(f"    • {source}")
 
         if moderate:
             click.echo("\n--- 🟡 Moderate Evidence ---")
@@ -1891,9 +1904,8 @@ def diegesis_evidence(name: str, missing_only: bool, walk: str | None):
                 click.echo(f"\n  {entry['id']} ({entry['evidence_count']} sources)")
                 belief_preview = entry['belief'][:50] + '...' if len(entry['belief']) > 50 else entry['belief']
                 click.echo(f"    \"{belief_preview}\"")
-                for ev in entry['evidence']:
-                    if isinstance(ev, dict):
-                        click.echo(f"    • {ev.get('source', 'unknown')}")
+                for source in entry['evidence']:
+                    click.echo(f"    • {source}")
 
     if unsupported:
         click.echo("\n--- 🔴 Needs Research ---")
