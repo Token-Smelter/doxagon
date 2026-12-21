@@ -138,6 +138,12 @@ def test_collect_referenced_evidence_follows_links(fixtures_library):
     assert "e-test-source" in result
 
 
+def test_collect_mixed_evidence(monkeypatch):
+    refs = ['e-one', {'source': 'e-two'}, 'e-two', '../outside', None]
+    monkeypatch.setattr(export, 'read_doxa', lambda _: {'metadata': {'evidence': refs}})
+    assert export.collect_referenced_evidence({'d-test'}) == {'e-one', 'e-two'}
+
+
 def test_collect_referenced_evidence_ignores_missing(fixtures_library):
     """Missing evidence files don't crash collection."""
     # d-child-a has empty evidence list

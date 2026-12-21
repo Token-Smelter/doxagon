@@ -1372,7 +1372,8 @@ def drift(thesis: str, verbose: bool):
 @click.option('--output', '-o', help='Output directory (default: projects/{thesis}/outputs/document)')
 @click.option('--dry-run', is_flag=True, help='Show what would be created without writing files')
 @click.option('--force', is_flag=True, help='Overwrite an existing scaffold')
-def scaffold(thesis: str, output: str, dry_run: bool, force: bool):
+@click.option('--register-only', is_flag=True, help='Add missing project config without touching an existing document')
+def scaffold(thesis: str, output: str, dry_run: bool, force: bool, register_only: bool):
     """Generate a single-page presentation document from a diegesis.
 
     Writes one self-contained HTML file plus its companion notes. Each
@@ -1383,6 +1384,10 @@ def scaffold(thesis: str, output: str, dry_run: bool, force: bool):
       dox scaffold observatory --dry-run
       dox scaffold observatory
     """
+    if not thesis or thesis in ('.', '..') or Path(thesis).name != thesis:
+        raise click.UsageError('Expected a single project name')
+    if register_only and (output or force):
+        raise click.UsageError('--register-only cannot be combined with --output or --force')
     diegesis_file = LIBRARY_DIR / "diegeses" / f"n-{thesis}.md"
     if not diegesis_file.exists():
         click.echo(f"ERROR: No diegesis found: {diegesis_file}", err=True)
@@ -1390,6 +1395,31 @@ def scaffold(thesis: str, output: str, dry_run: bool, force: bool):
 
     document_dir = Path(output) if output else ROOT_DIR / "projects" / thesis / "outputs" / "document"
     diegesis = frontmatter.load(diegesis_file)
+    title = diegesis.get('title') or thesis
+    project = ROOT_DIR / 'projects' / thesis
+    config = project / 'config.yaml'
+    if not output:
+        if project.resolve() != ROOT_DIR.resolve() / 'projects' / thesis or config.is_symlink():
+            raise click.ClickException('Refusing redirected project or config')
+        if register_only and not (document_dir / 'presentation.json').is_file():
+            raise click.ClickException('No existing document selection to register')
+        if config.exists() and not config.is_file():
+            raise click.ClickException('Expected a project config file')
+        if dry_run or register_only:
+            click.echo(f"{'Keep' if config.exists() else 'Create'}: {config}")
+
+    def register_project():
+        if not output and not config.exists():
+            try:
+                with config.open('x', encoding='utf-8') as stream:
+                    yaml.safe_dump({'name': thesis, 'title': title}, stream, allow_unicode=True)
+            except FileExistsError:
+                raise click.ClickException('Project config changed during registration; inspect it before retrying.') from None
+
+    if register_only:
+        if not dry_run:
+            register_project()
+        return
 
     # Structure comes from frontmatter `sections`, which is where every
     # diegesis actually declares it. An earlier version parsed `##` headings
@@ -1439,7 +1469,6 @@ def scaffold(thesis: str, output: str, dry_run: bool, force: bool):
                 'first': index == 0,
             })
 
-    title = diegesis.get('title') or thesis
     edition = hashlib.sha256(
         "\u0000".join(f"{cue['chapter']}/{cue['id']}" for cue in cues).encode()
     ).hexdigest()[:20]
@@ -1509,12 +1538,14 @@ def scaffold(thesis: str, output: str, dry_run: bool, force: bool):
         encoding='utf-8',
     )
 
+    register_project()
     click.echo(f"\u2713 Scaffolded {len(chapters)} chapters and {len(cues)} cues in {document_dir}")
     click.echo("\nThis is a skeleton: real imagery, layout and animation are authored into the HTML.")
     click.echo("\nNext steps:")
     click.echo("  1. Read .pi/skills/presentation-document/SKILL.md before editing")
     click.echo(f"  2. Open it: /presentations?thesis={thesis}")
-    click.echo(f"  3. Check coverage: dox drift {thesis}")
+    if not output:
+        click.echo(f"  3. Validate: dox document validate --project {thesis}")
 
 
 # =============================================================================
@@ -1526,6 +1557,34 @@ def scaffold(thesis: str, output: str, dry_run: bool, force: bool):
 def diegesis():
     """Manage diegeses (narrative walks through doxai)."""
     pass
+
+
+def _walk_ids(d, walk=None):
+    walks = d.get('walks')
+    if walks is None:
+        walks = {}
+    if isinstance(walks, list):
+        if walk is not None:
+            raise click.ClickException('This diegesis has a flat list and no named walks')
+        return walks
+    sections = d.get('sections', {})
+    if not isinstance(walks, dict) or not isinstance(sections, dict):
+        raise click.ClickException('Expected named walks and sections')
+    if walk is not None and walk not in walks:
+        raise click.ClickException(f'Unknown walk: {walk}. Available: {list(walks)}')
+    order = walks[walk] if walk is not None else list(sections)
+    if not isinstance(order, list):
+        raise click.ClickException('Expected a list of section names')
+    ids = []
+    for key in order:
+        section = sections.get(key) if isinstance(key, (str, int)) else None
+        if not isinstance(section, dict) or not isinstance(section.get('doxai', []), list):
+            raise click.ClickException(f'Unknown or invalid section: {key}')
+        ids.extend(section.get('doxai', []))
+    return ids
+
+
+_named_walk = click.option('--walk', help='Follow a named section sequence (default: all sections)')
 
 
 @diegesis.command('list')
@@ -1552,7 +1611,11 @@ def diegesis_list(verbose: bool):
         d = frontmatter.load(f)
         name = f.stem  # n-observatory
         title = d.get('title', name)
-        walks = d.get('walks', [])
+        try:
+            walks = _walk_ids(d)
+        except click.ClickException as error:
+            click.echo(f'{name}: {error.format_message()}', err=True)
+            continue
 
         click.echo(f"  {i}. {name}")
         click.echo(f"     Title: {title}")
@@ -1570,7 +1633,8 @@ def diegesis_list(verbose: bool):
 
 @diegesis.command('show')
 @click.argument('name')
-def diegesis_show(name: str):
+@_named_walk
+def diegesis_show(name: str, walk: str | None):
     """Show details of a diegesis.
 
     NAME can be full (n-observatory) or short (observatory).
@@ -1591,7 +1655,7 @@ def diegesis_show(name: str):
     d = frontmatter.load(diegesis_file)
     title = d.get('title', name)
     subtitle = d.get('subtitle', '')
-    walks = d.get('walks', [])
+    walks = _walk_ids(d, walk)
     created = d.get('created', '')
     updated = d.get('updated', '')
 
@@ -1624,12 +1688,20 @@ def diegesis_show(name: str):
             click.echo(f"  {i:2}. {w} [MISSING]")
 
 
+def _evidence_sources(entries):
+    for entry in entries or []:
+        source = entry.get('source') if isinstance(entry, dict) else entry
+        if isinstance(source, str) and source:
+            yield source
+
+
 @diegesis.command('walk')
 @click.argument('name')
 @click.option('--format', 'fmt', type=click.Choice(['full', 'beliefs', 'narrative']),
               default='full', help='Output format')
 @click.option('--output', '-o', type=click.Path(), help='Write to file instead of stdout')
-def diegesis_walk(name: str, fmt: str, output: str):
+@_named_walk
+def diegesis_walk(name: str, fmt: str, output: str, walk: str | None):
     """Walk through a diegesis, concatenating content from each doxa.
 
     Formats:
@@ -1653,7 +1725,9 @@ def diegesis_walk(name: str, fmt: str, output: str):
 
     d = frontmatter.load(diegesis_file)
     title = d.get('title', name)
-    walks = d.get('walks', [])
+    walks = _walk_ids(d, walk)
+    if walk is not None and fmt == 'narrative':
+        raise click.UsageError('Narrative prose belongs to the entire diegesis. Use --format full or beliefs with --walk.')
     narrative_content = d.content
 
     G = load_graph()
@@ -1721,13 +1795,11 @@ def diegesis_walk(name: str, fmt: str, output: str):
                         lines.append(f"\n{body}\n")
 
                 # Show evidence summary
-                evidence = G.nodes[doxa_id].get('evidence', [])
+                evidence = list(_evidence_sources(G.nodes[doxa_id].get('evidence')))
                 if evidence:
                     lines.append(f"\n**Evidence ({len(evidence)}):**")
-                    for ev in evidence:
-                        if isinstance(ev, dict):
-                            source = ev.get('source', '')
-                            lines.append(f"  - {source}")
+                    for source in evidence:
+                        lines.append(f"  - {source}")
                 else:
                     lines.append("\n**Evidence:** None")
             else:
@@ -1745,7 +1817,8 @@ def diegesis_walk(name: str, fmt: str, output: str):
 @diegesis.command('evidence')
 @click.argument('name')
 @click.option('--missing-only', is_flag=True, help='Only show doxai without evidence')
-def diegesis_evidence(name: str, missing_only: bool):
+@_named_walk
+def diegesis_evidence(name: str, missing_only: bool, walk: str | None):
     """Analyze evidence strength across a diegesis.
 
     Shows which doxai have strong evidence backing, which need research,
@@ -1766,7 +1839,7 @@ def diegesis_evidence(name: str, missing_only: bool):
 
     d = frontmatter.load(diegesis_file)
     title = d.get('title', name)
-    walks = d.get('walks', [])
+    walks = _walk_ids(d, walk)
 
     G = load_graph()
 
@@ -1783,13 +1856,9 @@ def diegesis_evidence(name: str, missing_only: bool):
             missing_doxai.append(doxa_id)
             continue
 
-        evidence = G.nodes[doxa_id].get('evidence', [])
-        ev_count = len(evidence) if evidence else 0
-
-        # Track sources
-        for ev in (evidence or []):
-            if isinstance(ev, dict):
-                evidence_sources.add(ev.get('source', ''))
+        evidence = list(dict.fromkeys(_evidence_sources(G.nodes[doxa_id].get('evidence'))))
+        ev_count = len(evidence)
+        evidence_sources.update(evidence)
 
         entry = {
             'id': doxa_id,
@@ -1826,9 +1895,8 @@ def diegesis_evidence(name: str, missing_only: bool):
                 click.echo(f"\n  {entry['id']} ({entry['evidence_count']} sources)")
                 belief_preview = entry['belief'][:50] + '...' if len(entry['belief']) > 50 else entry['belief']
                 click.echo(f"    \"{belief_preview}\"")
-                for ev in entry['evidence'][:3]:
-                    if isinstance(ev, dict):
-                        click.echo(f"    • {ev.get('source', 'unknown')}")
+                for source in entry['evidence'][:3]:
+                    click.echo(f"    • {source}")
 
         if moderate:
             click.echo("\n--- 🟡 Moderate Evidence ---")
@@ -1836,9 +1904,8 @@ def diegesis_evidence(name: str, missing_only: bool):
                 click.echo(f"\n  {entry['id']} ({entry['evidence_count']} sources)")
                 belief_preview = entry['belief'][:50] + '...' if len(entry['belief']) > 50 else entry['belief']
                 click.echo(f"    \"{belief_preview}\"")
-                for ev in entry['evidence']:
-                    if isinstance(ev, dict):
-                        click.echo(f"    • {ev.get('source', 'unknown')}")
+                for source in entry['evidence']:
+                    click.echo(f"    • {source}")
 
     if unsupported:
         click.echo("\n--- 🔴 Needs Research ---")

@@ -214,10 +214,9 @@ def collect_referenced_evidence(doxa_ids: set[str]) -> set[str]:
             doxa = read_doxa(doxa_id)
             evidence_list = doxa["metadata"].get("evidence", [])
             for ev in evidence_list:
-                if isinstance(ev, dict):
-                    source = ev.get("source", "")
-                    if source:
-                        evidence_ids.add(source)
+                source = ev.get('source') if isinstance(ev, dict) else ev
+                if isinstance(source, str) and source and Path(source).name == source:
+                    evidence_ids.add(source)
         except FileNotFoundError:
             continue
 
